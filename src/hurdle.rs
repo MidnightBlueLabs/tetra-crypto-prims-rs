@@ -1,0 +1,412 @@
+// Copyright 2025, Wouter Bokslag / Midnight Blue.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! HURDLE block cipher implementation.
+//!
+//! HURDLE is a 64-bit block cipher with 128-bit key used in TETRA
+//! for authentication and key derivation (TAA1 primitives).
+
+/// HURDLE S-box for forward transformations.
+pub const HURDLE_SBOX: [u8; 256] = [
+    0xF4, 0x65, 0x01, 0x00, 0xBA, 0x7A, 0xA7, 0x47, 0x98, 0xDD, 0x9D, 0xAD, 0x96, 0x5D, 0xAA, 0x3D,
+    0x58, 0xC0, 0x72, 0xD8, 0x66, 0x4C, 0x3E, 0xE0, 0x80, 0x55, 0xDE, 0x90, 0x2A, 0x4B, 0x83, 0xA0,
+    0x51, 0x39, 0xED, 0x6C, 0x8A, 0x2C, 0x56, 0x60, 0x4A, 0x1F, 0xD0, 0x70, 0x6E, 0x33, 0x8B, 0x26,
+    0x2E, 0x6F, 0x89, 0x48, 0x5E, 0x40, 0xC3, 0xA4, 0xA9, 0xCF, 0x22, 0x50, 0xE1, 0x15, 0x0C, 0xAB,
+    0xD5, 0xF8, 0x5F, 0x36, 0x04, 0xA6, 0x4E, 0x92, 0x1E, 0x2B, 0x88, 0x30, 0x93, 0x45, 0x67, 0x16,
+    0x8C, 0x68, 0x23, 0x38, 0x61, 0x25, 0x1A, 0x81, 0x63, 0xCB, 0xC1, 0x13, 0x41, 0x37, 0x0E, 0x97,
+    0x5B, 0xCA, 0x57, 0x24, 0x4D, 0x17, 0xC4, 0xB9, 0xB3, 0xEF, 0x8D, 0x52, 0x32, 0x2F, 0xEC, 0x20,
+    0xD9, 0x11, 0xD1, 0x28, 0x79, 0xDA, 0xFB, 0xE9, 0xBB, 0x06, 0x77, 0xDB, 0xFC, 0xFE, 0xCD, 0x84,
+    0x1D, 0xA1, 0x54, 0x1B, 0xB0, 0xE4, 0xCC, 0x7C, 0x2D, 0x27, 0x31, 0x49, 0xF5, 0x02, 0x69, 0x53,
+    0x4F, 0x44, 0xDF, 0x18, 0x5C, 0x0F, 0xBC, 0x9B, 0x94, 0xBD, 0xDC, 0x0B, 0xA2, 0xC7, 0x09, 0xAC,
+    0xC6, 0x9F, 0x82, 0x1C, 0x05, 0x46, 0xC2, 0x34, 0x3C, 0x0D, 0x3B, 0xCE, 0xB7, 0xBE, 0x08, 0x9C,
+    0x6B, 0xEE, 0xE5, 0x87, 0xAF, 0xBF, 0xF2, 0xEB, 0x7B, 0x07, 0x64, 0xC5, 0xB6, 0xAE, 0x9A, 0x95,
+    0x35, 0xA5, 0x59, 0x12, 0x9E, 0xA3, 0xB8, 0x8E, 0x5A, 0xF7, 0x62, 0xD2, 0x3A, 0xA8, 0x7D, 0x85,
+    0xF6, 0xC8, 0x71, 0x29, 0xD6, 0xD7, 0x43, 0xF9, 0x78, 0x76, 0x73, 0x10, 0x91, 0x19, 0x0A, 0x99,
+    0xF0, 0xE6, 0x3F, 0x14, 0xF1, 0xE2, 0xB1, 0x86, 0xB4, 0xF3, 0x74, 0xFA, 0x6A, 0xB2, 0x21, 0x6D,
+    0xEA, 0xB5, 0xE7, 0xE3, 0xC9, 0xD3, 0x8F, 0x03, 0x75, 0xE8, 0xD4, 0x42, 0xFD, 0x7E, 0xFF, 0x7F,
+];
+
+/// HURDLE inverse S-box for inverse transformations.
+pub const HURDLE_INV_SBOX: [u8; 256] = [
+    0x03, 0x02, 0x8D, 0xF7, 0x44, 0xA4, 0x79, 0xB9, 0xAE, 0x9E, 0xDE, 0x9B, 0x3E, 0xA9, 0x5E, 0x95,
+    0xDB, 0x71, 0xC3, 0x5B, 0xE3, 0x3D, 0x4F, 0x65, 0x93, 0xDD, 0x56, 0x83, 0xA3, 0x80, 0x48, 0x29,
+    0x6F, 0xEE, 0x3A, 0x52, 0x63, 0x55, 0x2F, 0x89, 0x73, 0xD3, 0x1C, 0x49, 0x25, 0x88, 0x30, 0x6D,
+    0x4B, 0x8A, 0x6C, 0x2D, 0xA7, 0xC0, 0x43, 0x5D, 0x53, 0x21, 0xCC, 0xAA, 0xA8, 0x0F, 0x16, 0xE2,
+    0x35, 0x5C, 0xFB, 0xD6, 0x91, 0x4D, 0xA5, 0x07, 0x33, 0x8B, 0x28, 0x1D, 0x15, 0x64, 0x46, 0x90,
+    0x3B, 0x20, 0x6B, 0x8F, 0x82, 0x19, 0x26, 0x62, 0x10, 0xC2, 0xC8, 0x60, 0x94, 0x0D, 0x34, 0x42,
+    0x27, 0x54, 0xCA, 0x58, 0xBA, 0x01, 0x14, 0x4E, 0x51, 0x8E, 0xEC, 0xB0, 0x23, 0xEF, 0x2C, 0x31,
+    0x2B, 0xD2, 0x12, 0xDA, 0xEA, 0xF8, 0xD9, 0x7A, 0xD8, 0x74, 0x05, 0xB8, 0x87, 0xCE, 0xFD, 0xFF,
+    0x18, 0x57, 0xA2, 0x1E, 0x7F, 0xCF, 0xE7, 0xB3, 0x4A, 0x32, 0x24, 0x2E, 0x50, 0x6A, 0xC7, 0xF6,
+    0x1B, 0xDC, 0x47, 0x4C, 0x98, 0xBF, 0x0C, 0x5F, 0x08, 0xDF, 0xBE, 0x97, 0xAF, 0x0A, 0xC4, 0xA1,
+    0x1F, 0x81, 0x9C, 0xC5, 0x37, 0xC1, 0x45, 0x06, 0xCD, 0x38, 0x0E, 0x3F, 0x9F, 0x0B, 0xBD, 0xB4,
+    0x84, 0xE6, 0xED, 0x68, 0xE8, 0xF1, 0xBC, 0xAC, 0xC6, 0x67, 0x04, 0x78, 0x96, 0x99, 0xAD, 0xB5,
+    0x11, 0x5A, 0xA6, 0x36, 0x66, 0xBB, 0xA0, 0x9D, 0xD1, 0xF4, 0x61, 0x59, 0x86, 0x7E, 0xAB, 0x39,
+    0x2A, 0x72, 0xCB, 0xF5, 0xFA, 0x40, 0xD4, 0xD5, 0x13, 0x70, 0x75, 0x7B, 0x9A, 0x09, 0x1A, 0x92,
+    0x17, 0x3C, 0xE5, 0xF3, 0x85, 0xB2, 0xE1, 0xF2, 0xF9, 0x77, 0xF0, 0xB7, 0x6E, 0x22, 0xB1, 0x69,
+    0xE0, 0xE4, 0xB6, 0xE9, 0x00, 0x8C, 0xD0, 0xC9, 0x41, 0xD7, 0xEB, 0x76, 0x7C, 0xFC, 0x7D, 0xFE,
+];
+
+/// Bit reordering lookup table for the F function output generation.
+/// This table maps 4-bit nibble values to their bit-spread positions across 4 bytes.
+/// Paired with `to_le_bytes`, so it is endian-independent.
+#[rustfmt::skip]
+const REORDER: [u32; 16] = [
+    0x00000000, 0x80000000, 0x00800000, 0x80800000,
+    0x00008000, 0x80008000, 0x00808000, 0x80808000,
+    0x00000080, 0x80000080, 0x00800080, 0x80800080,
+    0x00008080, 0x80008080, 0x00808080, 0x80808080,
+];
+
+/// Pre-computed XOR constants for key schedule.
+/// These are derived from rotating the round constant and XORing with previous rounds.
+const KEY_XOR_CONSTS: [u8; 256] = [
+    // Round 0
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // Round 1
+    0x3C, 0xA7, 0xEC, 0x25, 0x79, 0x57, 0xDF, 0xC0, 0x38, 0x0A, 0x33, 0x1E, 0xF3, 0x8C, 0xF4, 0xF7,
+    // Round 2
+    0x6B, 0x78, 0x2C, 0x1D, 0x73, 0x64, 0xC1, 0x33, 0xB4, 0xFE, 0xC4, 0x22, 0x54, 0x60, 0xD1, 0x8E,
+    // Round 3
+    0x58, 0x66, 0xDF, 0x91, 0x87, 0x93, 0xFD, 0x94, 0x58, 0xDB, 0xBD, 0x75, 0x8B, 0xA0, 0xE9, 0x84,
+    // Round 4
+    0xAF, 0x5A, 0x78, 0x7D, 0xA2, 0xEA, 0xAA, 0x4B, 0x98, 0xE3, 0xB7, 0x46, 0x95, 0x53, 0x65, 0x70,
+    // Round 5
+    0x41, 0x05, 0x06, 0x8F, 0x32, 0xCF, 0x3C, 0x77, 0x7E, 0x9F, 0x60, 0x7B, 0x83, 0x23, 0xAE, 0x8F,
+    // Round 6
+    0x4B, 0xD9, 0x73, 0x45, 0x02, 0xD4, 0xFC, 0x6E, 0xB7, 0x4B, 0x36, 0x18, 0x7C, 0xBE, 0x3B, 0xCB,
+    // Round 7
+    0xE8, 0x5B, 0x82, 0x92, 0x32, 0x61, 0xC7, 0xBC, 0x86, 0x31, 0xF8, 0x55, 0x2A, 0xFF, 0xB1, 0xF5,
+    // Round 8
+    0x5D, 0x60, 0x50, 0xA3, 0x48, 0xAF, 0x8A, 0xEA, 0xC7, 0xBB, 0xC6, 0xF6, 0xA8, 0x0E, 0x66, 0xC5,
+    // Round 9
+    0x93, 0x2D, 0x06, 0xE2, 0xC2, 0x91, 0x29, 0x68, 0x36, 0x6C, 0xF6, 0x43, 0x93, 0xDC, 0x57, 0xBF,
+    // Round 10
+    0xAD, 0x8E, 0x84, 0x13, 0x15, 0xA1, 0x9C, 0x53, 0xE4, 0x5D, 0x8C, 0x8D, 0xDE, 0x8A, 0x16, 0x35,
+    // Round 11
+    0x6F, 0x43, 0xB1, 0xA9, 0xF4, 0x89, 0x55, 0xD6, 0x0D, 0xA7, 0xBD, 0x9A, 0xE0, 0x99, 0x55, 0x6B,
+    // Round 12
+    0x95, 0x53, 0x65, 0x70, 0xAF, 0x5A, 0x78, 0x7D, 0xA2, 0xEA, 0xAA, 0x4B, 0x98, 0xE3, 0xB7, 0x46,
+    // Round 13
+    0x66, 0xDF, 0x91, 0x87, 0x93, 0xFD, 0x94, 0x58, 0xDB, 0xBD, 0x75, 0x8B, 0xA0, 0xE9, 0x84, 0x58,
+    // Round 14
+    0xC1, 0x33, 0xB4, 0xFE, 0xC4, 0x22, 0x54, 0x60, 0xD1, 0x8E, 0x6B, 0x78, 0x2C, 0x1D, 0x73, 0x64,
+    // Round 15
+    0x1E, 0xF3, 0x8C, 0xF4, 0xF7, 0x3C, 0xA7, 0xEC, 0x25, 0x79, 0x57, 0xDF, 0xC0, 0x38, 0x0A, 0x33,
+];
+
+/// Key byte permutation indices for each round.
+/// Each row of 16 values indicates which original key byte goes to that position.
+#[rustfmt::skip]
+const KEY_PERMUTATION: [[usize; 16]; 16] = [
+    [ 0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15],
+    [ 5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,  0,  1,  2,  3,  4],
+    [10, 11, 12, 13, 14, 15,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9],
+    [15,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14],
+    [ 4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,  0,  1,  2,  3],
+    [ 7,  8,  9, 10, 11, 12, 13, 14, 15,  0,  1,  2,  3,  4,  5,  6],
+    [14, 15,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13],
+    [ 3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,  0,  1,  2],
+    [ 8,  9, 10, 11, 12, 13, 14, 15,  0,  1,  2,  3,  4,  5,  6,  7],
+    [13, 14, 15,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12],
+    [ 2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,  0,  1],
+    [ 9, 10, 11, 12, 13, 14, 15,  0,  1,  2,  3,  4,  5,  6,  7,  8],
+    [12, 13, 14, 15,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11],
+    [ 1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,  0],
+    [ 6,  7,  8,  9, 10, 11, 12, 13, 14, 15,  0,  1,  2,  3,  4,  5],
+    [11, 12, 13, 14, 15,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10],
+];
+
+/// Expanded round keys for HURDLE cipher.
+#[derive(Clone)]
+pub struct HurdleCtx {
+    round_keys: [u8; 256],
+}
+
+impl HurdleCtx {
+    /// Creates a new HURDLE context with the given 128-bit key.
+    #[must_use]
+    pub fn new(key: &[u8; 16]) -> Self {
+        let mut round_keys = [0u8; 256];
+
+        for (round, permutation) in KEY_PERMUTATION.iter().enumerate() {
+            let base = round * 16;
+            for (i, &key_idx) in permutation.iter().enumerate() {
+                round_keys[base + i] = key[key_idx] ^ KEY_XOR_CONSTS[base + i];
+            }
+        }
+
+        Self { round_keys }
+    }
+}
+
+// Deliberately opaque: the round keys are secret.
+impl core::fmt::Debug for HurdleCtx {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HurdleCtx").finish_non_exhaustive()
+    }
+}
+
+/// HURDLE F-function: the core round function.
+///
+/// Takes 4 bytes from the right half and a round key, produces 4 output bytes.
+#[inline]
+fn f_function(rhs: &[u8; 4], round_key: &[u8]) -> [u8; 4] {
+    let mut output_bits: u32 = 0;
+    let mut sbox_state: u8;
+
+    // Initial S-box chain (4 applications, no output)
+    sbox_state = HURDLE_SBOX[rhs[3].wrapping_add(round_key[15]) as usize];
+    sbox_state = HURDLE_SBOX[(rhs[2].wrapping_add(round_key[14]) ^ sbox_state) as usize];
+    sbox_state = HURDLE_SBOX[(rhs[1].wrapping_add(round_key[13]) ^ sbox_state) as usize];
+    sbox_state = HURDLE_SBOX[(rhs[0].wrapping_add(round_key[12]) ^ sbox_state) as usize];
+
+    // S-box chain with output nibble generation (8 applications)
+    sbox_state = HURDLE_SBOX[(rhs[3].wrapping_add(round_key[11]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    sbox_state = HURDLE_SBOX[(rhs[1].wrapping_add(round_key[10]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    sbox_state = HURDLE_SBOX[(rhs[2].wrapping_add(round_key[9]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    sbox_state = HURDLE_SBOX[(rhs[0].wrapping_add(round_key[8]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    sbox_state = HURDLE_SBOX[(rhs[1].wrapping_add(round_key[7]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    sbox_state = HURDLE_SBOX[(rhs[3].wrapping_add(round_key[6]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    sbox_state = HURDLE_SBOX[(rhs[0].wrapping_add(round_key[5]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    sbox_state = HURDLE_SBOX[(rhs[2].wrapping_add(round_key[4]) ^ sbox_state) as usize];
+    output_bits >>= 1;
+    output_bits |= REORDER[(sbox_state & 0x0f) as usize];
+
+    output_bits.to_le_bytes()
+}
+
+/// Encrypts a single 64-bit block.
+///
+/// # Arguments
+/// * `input` - 8-byte input block
+/// * `ctx` - HURDLE context with expanded round keys
+///
+/// # Returns
+/// 8-byte output block
+#[must_use]
+pub fn encrypt_block(input: &[u8; 8], ctx: &HurdleCtx) -> [u8; 8] {
+    crypt_block(input, ctx, false)
+}
+
+/// Decrypts a single 64-bit block.
+///
+/// # Arguments
+/// * `input` - 8-byte input block
+/// * `ctx` - HURDLE context with expanded round keys
+///
+/// # Returns
+/// 8-byte output block
+#[must_use]
+pub fn decrypt_block(input: &[u8; 8], ctx: &HurdleCtx) -> [u8; 8] {
+    crypt_block(input, ctx, true)
+}
+
+fn crypt_block(input: &[u8; 8], ctx: &HurdleCtx, decrypt: bool) -> [u8; 8] {
+    let mut lhs = [input[0], input[1], input[2], input[3]];
+    let mut rhs = [input[4], input[5], input[6], input[7]];
+
+    let (start_round, step): (i32, i32) = if decrypt { (15, -1) } else { (0, 1) };
+
+    let mut round = start_round;
+    for _ in 0..16 {
+        let round_key = &ctx.round_keys[(round as usize) * 16..];
+        let feedback = f_function(&rhs, round_key);
+
+        // XOR feedback with left half, then swap
+        let temp = [
+            lhs[0] ^ feedback[0],
+            lhs[1] ^ feedback[1],
+            lhs[2] ^ feedback[2],
+            lhs[3] ^ feedback[3],
+        ];
+        lhs = rhs;
+        rhs = temp;
+
+        round += step;
+    }
+
+    // Final swap (output is rhs || lhs)
+    [
+        rhs[0], rhs[1], rhs[2], rhs[3], lhs[0], lhs[1], lhs[2], lhs[3],
+    ]
+}
+
+/// Encrypts `blocks` in place in CBC mode, using the all-zero IV that TAA1
+/// prescribes.
+///
+/// # Arguments
+/// * `blocks` - plaintext to encrypt in place, a whole number of 8-byte blocks
+/// * `key` - 16-byte key
+///
+/// # Panics
+/// Panics if `blocks.len()` is not a non-zero multiple of 8.
+pub(crate) fn encrypt_cbc(blocks: &mut [u8], key: &[u8; 16]) {
+    assert!(
+        !blocks.is_empty() && blocks.len() % 8 == 0,
+        "HURDLE-CBC input must be a non-zero multiple of the 8-byte block size"
+    );
+
+    let ctx = HurdleCtx::new(key);
+    let mut prev = [0u8; 8];
+
+    for block in blocks.chunks_exact_mut(8) {
+        let mut input = [0u8; 8];
+        for i in 0..8 {
+            input[i] = block[i] ^ prev[i];
+        }
+        prev = crypt_block(&input, &ctx, false);
+        block.copy_from_slice(&prev);
+    }
+}
+
+/// Decrypts 15 bytes using ciphertext stealing mode.
+///
+/// # Arguments
+/// * `ciphertext` - 15-byte ciphertext
+/// * `key` - 16-byte key
+///
+/// # Returns
+/// 15-byte plaintext
+pub(crate) fn decrypt_cts(ciphertext: &[u8; 15], key: &[u8; 16]) -> [u8; 15] {
+    let ctx = HurdleCtx::new(key);
+
+    // Decrypt second block (bytes 7-14 of ciphertext)
+    let mut second_block = [0u8; 8];
+    second_block.copy_from_slice(&ciphertext[7..15]);
+    let decrypted_second = crypt_block(&second_block, &ctx, true);
+
+    // Build first block for decryption
+    let mut first_block = [0u8; 8];
+    first_block[0..7].copy_from_slice(&ciphertext[0..7]);
+    first_block[7] = decrypted_second[7]; // Stolen byte
+
+    let decrypted_first = crypt_block(&first_block, &ctx, true);
+
+    // XOR second decrypted block with first ciphertext block
+    let mut output = [0u8; 15];
+    output[0..8].copy_from_slice(&decrypted_first);
+    for i in 0..7 {
+        output[8 + i] = decrypted_second[i] ^ ciphertext[i];
+    }
+
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Test vectors from tests.c in MidnightBlueLabs/TETRA_crypto.
+    const VECTORS: &[([u8; 8], [u8; 16], [u8; 8])] = &[
+        (
+            [0xca, 0xfe, 0xba, 0xbe, 0xde, 0xad, 0xbe, 0xef],
+            [
+                0xab, 0xcd, 0xef, 0x12, 0xc0, 0x01, 0xf0, 0x0d, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe,
+                0xba, 0xbe,
+            ],
+            [0x4b, 0xf1, 0x55, 0x08, 0x81, 0x2e, 0x06, 0xf0],
+        ),
+        (
+            [0x22, 0x22, 0x66, 0x66, 0x22, 0x22, 0xee, 0xee],
+            [
+                0x99, 0x99, 0x00, 0x99, 0x99, 0x11, 0x88, 0x99, 0x22, 0x77, 0x99, 0x33, 0x66, 0x99,
+                0x44, 0x55,
+            ],
+            [0xb4, 0xda, 0x66, 0x98, 0xd3, 0x6b, 0x16, 0x52],
+        ),
+    ];
+
+    #[test]
+    fn hurdle_encrypt() {
+        for (plaintext, key, ciphertext) in VECTORS {
+            assert_eq!(encrypt_block(plaintext, &HurdleCtx::new(key)), *ciphertext);
+        }
+    }
+
+    #[test]
+    fn hurdle_decrypt() {
+        for (plaintext, key, ciphertext) in VECTORS {
+            assert_eq!(decrypt_block(ciphertext, &HurdleCtx::new(key)), *plaintext);
+        }
+    }
+
+    #[test]
+    fn encrypt_cbc_single_block_matches_raw_block() {
+        let (plaintext, key, ciphertext) = &VECTORS[0];
+
+        let mut buf = *plaintext;
+        encrypt_cbc(&mut buf, key);
+
+        // A zero IV means the first block is encrypted directly.
+        assert_eq!(buf, *ciphertext);
+    }
+
+    #[test]
+    fn encrypt_cbc_chains_blocks() {
+        let key = &VECTORS[0].1;
+        let plaintext: [u8; 32] = core::array::from_fn(|i| i as u8);
+
+        let mut buf = plaintext;
+        encrypt_cbc(&mut buf, key);
+
+        // Recompute the chain independently.
+        let ctx = HurdleCtx::new(key);
+        let mut expected = [0u8; 32];
+        let mut prev = [0u8; 8];
+        for block in 0..4 {
+            let mut input = [0u8; 8];
+            for i in 0..8 {
+                input[i] = plaintext[block * 8 + i] ^ prev[i];
+            }
+            prev = encrypt_block(&input, &ctx);
+            expected[block * 8..block * 8 + 8].copy_from_slice(&prev);
+        }
+
+        assert_eq!(buf, expected);
+    }
+
+    #[test]
+    #[should_panic(expected = "block size")]
+    fn encrypt_cbc_rejects_partial_block() {
+        let mut buf = [0u8; 12];
+        encrypt_cbc(&mut buf, &VECTORS[0].1);
+    }
+
+    #[test]
+    #[should_panic(expected = "block size")]
+    fn encrypt_cbc_rejects_empty_input() {
+        encrypt_cbc(&mut [], &VECTORS[0].1);
+    }
+}

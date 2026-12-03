@@ -1,0 +1,26 @@
+
+[package]
+name = "tetra-crypto-prims"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["Jos Wetzels, Wouter Bokslag / Midnight Blue"]
+license = "Apache-2.0"
+description = "A pure-rust implementation of the TETRA cryptographic primitives"
+readme = "README.md"
+keywords = ["tetra", "cryptography", "bluestation"]
+categories = ["cryptography", "no-std", "no-std::no-alloc"]
+repository = "https://github.com/MidnightBlueLabs/tetra-crypto-prims-rs"
+exclude = ["/.github", "/target"]
+
+[dependencies]
+
+[features]
+default = ["tea1", "tea2", "tea3"]
+# Air interface encryption keystream generators
+tea1 = []
+tea2 = []
+tea3 = []
+
+[lints.rust]
+missing_debug_implementations = "warn"
